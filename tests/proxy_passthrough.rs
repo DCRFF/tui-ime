@@ -231,7 +231,7 @@ fn ime_compose_commit_passthrough() {
     assert!(contains(&out, b"test"));
 }
 
-/// 轮询等待文件最后一行变为 expected（proxy 限流 100ms，给 3s 余量）
+/// 轮询等待文件最后一行变为 expected（给重试留出余量）
 fn wait_file_line(path: &Path, expected: &str, timeout: Duration) {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
