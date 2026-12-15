@@ -384,6 +384,100 @@ fn mirrors_foreground_cwd_and_renames_tmux_window() {
     );
 }
 
+fn wait_for_call(fake: &FakeTmux, needle: &str, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if fake.calls().iter().any(|c| c.contains(needle)) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    panic!(
+        "tmux call containing {needle:?} not seen; calls={:?}",
+        fake.calls()
+    );
+}
+
+#[test]
+fn tmux_calls_never_block_output() {
+    let fake = FakeTmux::with_rename_delay(1);
+    let mut h = spawn_proxy_with(
+        &["sh"],
+        &[
+            ("TMUX_PANE", "%999".to_string()),
+            ("PATH", fake.path_env()),
+        ],
+    );
+    wait_ready(&h);
+    // 首次改名在 watcher 线程 sleep 1s；确认命令已进入 sleep 后再验证输出不被拖住
+    wait_for_call(&fake, "rename-window", Duration::from_secs(2));
+    let start = Instant::now();
+    h.write(b"echo READY\n");
+    let out = read_until(&h, b"READY", Duration::from_millis(900));
+    assert!(contains(&out, b"READY"), "output blocked by tmux call");
+    assert!(start.elapsed() < Duration::from_millis(900));
+}
+
+#[test]
+fn inactive_pane_is_not_renamed_until_active() {
+    let fake = FakeTmux::new();
+    fake.set_state(false, "initial", true);
+    let mut h = spawn_proxy_with(
+        &["sh"],
+        &[
+            ("TMUX_PANE", "%999".to_string()),
+            ("PATH", fake.path_env()),
+        ],
+    );
+    wait_ready(&h);
+    wait_for_call(&fake, "display-message", Duration::from_secs(2));
+    thread::sleep(Duration::from_millis(200));
+    assert!(fake.names().is_empty(), "inactive pane must not rename");
+
+    // 变为 active：等待空闲间隔后的一次活动 → reconcile 触发改名
+    fake.set_state(true, "initial", true);
+    thread::sleep(Duration::from_millis(350));
+    h.write(b"echo hi\n");
+    wait_file_line(&fake.names, "sh", Duration::from_secs(2));
+}
+
+#[test]
+fn respects_disabled_automatic_rename() {
+    let fake = FakeTmux::new();
+    fake.set_state(true, "custom", false);
+    let mut h = spawn_proxy_with(
+        &["sh"],
+        &[
+            ("TMUX_PANE", "%999".to_string()),
+            ("PATH", fake.path_env()),
+        ],
+    );
+    wait_ready(&h);
+    wait_for_call(&fake, "display-message", Duration::from_secs(2));
+    h.write(b"cd /tmp\n");
+    thread::sleep(Duration::from_millis(500));
+    assert!(
+        fake.names().is_empty(),
+        "window with automatic-rename off must be left alone"
+    );
+}
+
+#[test]
+fn no_identity_watcher_outside_tmux() {
+    let fake = FakeTmux::new();
+    let mut h = spawn_proxy_with(
+        &["sh"],
+        &[
+            ("TMUX_PANE", String::new()),
+            ("PATH", fake.path_env()),
+        ],
+    );
+    wait_ready(&h);
+    h.write(b"cd /tmp\n");
+    thread::sleep(Duration::from_millis(500));
+    assert!(fake.calls().is_empty(), "watcher must not start outside tmux");
+}
+
 #[test]
 fn rejected_key_forwarded_when_not_composing() {
     let mut h = spawn_proxy(&["cat"]);
