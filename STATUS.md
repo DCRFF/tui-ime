@@ -28,6 +28,7 @@ tmux 多窗格端到端验证 OK（toggle → 候选条 → 上屏）；daemon �
 - [x] IL/DL 借行渲染：光标行横向空间 < 16 列时候选条搬到光标下一行（`\e[L` 借空行、`\e[M` 对称归还），解决行尾盲打；末行/无 DSR 回退 inline 截断
 - [x] 移除联调期临时调试日志（`toggle_check` / `rime_key` eprintln）
 - [x] proxy 身份镜像：内部 PTY 前台进程 cwd 同步到 proxy 自身（修新 pane 路径）+ fg 变化时 `tmux rename-window` 驱动窗口名（修窗口名恒 tui-ime；`src/identity.rs`，见 docs/reports/2026-07-24-01）
+- [x] tmux 兼容窗口名归一化 `src/window_name.rs::parse_window_name`（单测 11 断言；`env -u TMUX -u TMUX_PANE cargo test --lib window_name` 1 passed；见 docs/sdd/2026-12-15-tmux-identity/task-1-report.md）
 - [x] `cargo test --lib` 38 项全绿
 
 ## 联调状态（2026-07-22 全部通过）
