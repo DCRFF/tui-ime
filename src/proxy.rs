@@ -27,7 +27,7 @@ use signal_hook::iterator::Signals;
 const ESC_FLUSH_MS: u16 = 30;
 
 use crate::daemon;
-use crate::identity::IdentityMirror;
+use crate::identity::IdentityWatcher;
 use crate::ipc::IpcClient;
 use crate::keyevent::{to_legacy, InputEvent, Parser};
 use crate::keymap::{byte_to_rime, key_to_rime, XK_ESCAPE};
@@ -503,10 +503,14 @@ pub fn run(command: &[String], log: Option<File>) -> Result<i32> {
         }
     });
 
+    // 事件驱动的身份 watcher：仅 TMUX_PANE 存在时创建（见 src/identity.rs）
+    let notifier = child_pid.and_then(IdentityWatcher::spawn);
+
     // 输入线程：stdin → IME 过滤器 → PTY master。
     // 解析器有未完成序列时用 30ms poll 超时判定裸 Esc（否则裸 Esc 会被
     // 当成转义序列前缀无限攒住，需按两遍才生效）；无未完成序列则无限阻塞。
     let input_stdout = Arc::clone(&stdout);
+    let input_notifier = notifier.clone();
     thread::spawn(move || -> Result<()> {
         let stdin = std::io::stdin();
         let mut filter = InputFilter::new(log, input_stdout);
@@ -521,6 +525,9 @@ pub fn run(command: &[String], log: Option<File>) -> Result<i32> {
             let nready = poll(&mut fds, timeout).context("poll stdin")?;
             if nready == 0 {
                 filter.process_pending(&mut *writer)?;
+                if let Some(n) = &input_notifier {
+                    n.notify();
+                }
                 continue;
             }
             let n = read(stdin.as_raw_fd(), &mut buf).context("read stdin")?;
@@ -529,6 +536,9 @@ pub fn run(command: &[String], log: Option<File>) -> Result<i32> {
                 return Ok(());
             }
             filter.process(&buf[..n], &mut *writer)?;
+            if let Some(n) = &input_notifier {
+                n.notify();
+            }
         }
     });
 
@@ -536,24 +546,23 @@ pub fn run(command: &[String], log: Option<File>) -> Result<i32> {
     // ModeSnoop 侦测子进程输出中的终端模式重置（如 nvim 退出时的 \e[>4;0m），
     // 转发后补发模式请求，保证 toggle 键在全屏程序退出后仍可用。
     let mut snoop = ModeSnoop::new();
-    // tmux 只能观察到 proxy 进程：随子进程输出限流镜像内部前台进程身份
-    // （cwd 到自身、窗口名经 tmux rename-window），见 src/identity.rs
-    let mut mirror = child_pid.map(IdentityMirror::new);
     let mut buf = [0u8; 16384];
     loop {
         match reader.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
-                if let Some(mirror) = &mut mirror {
-                    mirror.maybe_sync();
-                }
                 let repush = snoop.scan(&buf[..n]);
-                let mut out = stdout.lock().expect("stdout mutex");
-                out.write_all(&buf[..n])?;
-                if !repush.is_empty() {
-                    out.write_all(&repush)?;
+                {
+                    let mut out = stdout.lock().expect("stdout mutex");
+                    out.write_all(&buf[..n])?;
+                    if !repush.is_empty() {
+                        out.write_all(&repush)?;
+                    }
+                    out.flush().context("write stdout")?;
                 }
-                out.flush().context("write stdout")?;
+                if let Some(n) = &notifier {
+                    n.notify();
+                }
             }
             Err(e) => {
                 // Linux PTY：slave 全部关闭后 master read 返回 EIO

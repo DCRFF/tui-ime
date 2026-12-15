@@ -84,6 +84,9 @@ fn spawn_proxy_with(child_cmd: &[&str], extra_env: &[(&str, String)]) -> Harness
     let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_tui-ime"));
     // 测试可能跑在真实 tui-ime 会话内：清掉继承来的防嵌套标记，否则 proxy 拒绝启动
     cmd.env_remove("TUI_IME_ACTIVE");
+    // 测试默认不接触真实 tmux（运行环境可能带 TMUX/TMUX_PANE）；需要时由 extra_env 显式设置
+    cmd.env_remove("TMUX");
+    cmd.env_remove("TMUX_PANE");
     cmd.env("TUI_IME_SOCKET", socket);
     // 测试用旧的 Ctrl+Space toggle（默认是 Ctrl+\）
     cmd.env("TUI_IME_TOGGLE", "32:5");
@@ -246,38 +249,109 @@ fn wait_file_line(path: &Path, expected: &str, timeout: Duration) {
     );
 }
 
+struct FakeTmux {
+    _dir: tempfile::TempDir,
+    log: std::path::PathBuf,
+    state: std::path::PathBuf,
+    names: std::path::PathBuf,
+    path_env: String,
+}
+
+impl FakeTmux {
+    fn new() -> Self {
+        Self::with_rename_delay(0)
+    }
+
+    fn with_rename_delay(rename_delay_secs: u64) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("calls.log");
+        let state = dir.path().join("state");
+        let names = dir.path().join("names.log");
+        std::fs::write(&state, "1\tinitial\t1\n").unwrap();
+        let fake = dir.path().join("tmux");
+        let delay = if rename_delay_secs > 0 {
+            format!("sleep {rename_delay_secs}\n")
+        } else {
+            String::new()
+        };
+        let script = format!(
+            "#!/bin/sh\n\
+             echo \"$*\" >> \"{log}\"\n\
+             if [ \"$1\" = display-message ]; then\n\
+               cat \"{state}\"\n\
+             elif [ \"$1\" = rename-window ]; then\n\
+               {delay}\
+               for n; do name=\"$n\"; done\n\
+               printf '1\\t%s\\t0\\n' \"$name\" > \"{state}\"\n\
+               printf '%s\\n' \"$name\" >> \"{names}\"\n\
+             fi\n",
+            log = log.display(),
+            state = state.display(),
+            names = names.display(),
+            delay = delay,
+        );
+        std::fs::write(&fake, script).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path_env = format!("{}:{}", dir.path().display(), std::env::var("PATH").unwrap());
+        Self {
+            _dir: dir,
+            log,
+            state,
+            names,
+            path_env,
+        }
+    }
+
+    fn path_env(&self) -> String {
+        self.path_env.clone()
+    }
+
+    fn calls(&self) -> Vec<String> {
+        std::fs::read_to_string(&self.log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn names(&self) -> Vec<String> {
+        std::fs::read_to_string(&self.names)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn set_state(&self, active: bool, window_name: &str, auto_rename: bool) {
+        std::fs::write(
+            &self.state,
+            format!(
+                "{}\t{}\t{}\n",
+                if active { 1 } else { 0 },
+                window_name,
+                if auto_rename { 1 } else { 0 }
+            ),
+        )
+        .unwrap();
+    }
+}
+
 #[test]
 fn mirrors_foreground_cwd_and_renames_tmux_window() {
-    // 假 tmux：rename-window 记录窗口名；display-message 回显当前名（停驶检查用）
-    let dir = tempfile::tempdir().unwrap();
-    let log = dir.path().join("names.log");
-    let fake = dir.path().join("tmux");
-    std::fs::write(
-        &fake,
-        format!(
-            "#!/bin/sh\nif [ \"$1\" = rename-window ]; then for n; do :; done; echo \"$n\" >> {0};\
-             elif [ \"$1\" = display-message ]; then tail -n 1 {0} 2>/dev/null; fi\n",
-            log.display()
-        ),
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-    let path = format!(
-        "{}:{}",
-        dir.path().display(),
-        std::env::var("PATH").unwrap()
-    );
+    let fake = FakeTmux::new();
     let mut h = spawn_proxy_with(
         &["sh"],
-        &[("TMUX_PANE", "%999".to_string()), ("PATH", path)],
+        &[
+            ("TMUX_PANE", "%999".to_string()),
+            ("PATH", fake.path_env()),
+        ],
     );
     wait_ready(&h);
     let proxy_pid = h.child.process_id().unwrap();
 
     // 首次镜像：窗口名应被 rename 为内部 shell 名
-    wait_file_line(&log, "sh", Duration::from_secs(3));
+    wait_file_line(&fake.names, "sh", Duration::from_secs(3));
 
     // 内部 shell cd 后，proxy cwd 应跟随（tmux pane_current_path 同步）
     h.write(b"cd /tmp\n");
@@ -295,20 +369,17 @@ fn mirrors_foreground_cwd_and_renames_tmux_window() {
         "proxy cwd not mirrored"
     );
 
-    // fg 切换（起 cat 作业）后应改名 cat；cat 无提示符，靠输入回显触发同步
+    // 静默 fg 切换：cat 启动后不输出，靠事件后的复查窗口发现新 tpgid
     h.write(b"cat\n");
-    thread::sleep(Duration::from_millis(300));
-    h.write(b"ping\n");
-    wait_file_line(&log, "cat", Duration::from_secs(3));
+    wait_file_line(&fake.names, "cat", Duration::from_secs(2));
 
-    // 用户手动 rename-window 后 proxy 应停驶：覆盖日志模拟，
-    // Ctrl-C 杀掉 cat 回到 sh（fg 再次变化）也不应再改名
-    std::fs::write(&log, "user-window\n").unwrap();
+    // 用户手动改名：下次状态变化时检测到 window_name 被改，永久停驶
+    fake.set_state(true, "user-window", false);
     h.write(b"\x03");
-    thread::sleep(Duration::from_secs(1));
+    thread::sleep(Duration::from_millis(800));
     assert_eq!(
-        std::fs::read_to_string(&log).unwrap(),
-        "user-window\n",
+        fake.names().last().map(String::as_str),
+        Some("cat"),
         "namer should stay disabled after user rename"
     );
 }

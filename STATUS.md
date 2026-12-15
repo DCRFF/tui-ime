@@ -1,6 +1,6 @@
 # STATUS.md — 项目状态
 
-**更新**: 2026-07-24
+**更新**: 2026-12-15
 
 ## 当前阶段: Phase 3 产品化 — ✅ 联调通过
 
@@ -29,6 +29,7 @@ tmux 多窗格端到端验证 OK（toggle → 候选条 → 上屏）；daemon �
 - [x] 移除联调期临时调试日志（`toggle_check` / `rime_key` eprintln）
 - [x] proxy 身份镜像：内部 PTY 前台进程 cwd 同步到 proxy 自身（修新 pane 路径）+ fg 变化时 `tmux rename-window` 驱动窗口名（修窗口名恒 tui-ime；`src/identity.rs`，见 docs/reports/2026-07-24-01）
 - [x] tmux 兼容窗口名归一化 `src/window_name.rs::parse_window_name`（单测 11 断言；`env -u TMUX -u TMUX_PANE cargo test --lib window_name` 1 passed；见 docs/sdd/2026-12-15-tmux-identity/task-1-report.md）
+- [x] 事件驱动身份 watcher：`src/identity.rs` 重写为 `IdentityWatcher`/`IdentityNotifier` + `Schedule` 调度与 `decide` 状态机（cwd + `parse_window_name` 窗口名，空闲阻塞无轮询）；`src/proxy.rs` 输入/输出 `try_send` 通知；`tests/proxy_passthrough.rs` FakeTmux 协议测试改写（`env -u TMUX -u TMUX_PANE cargo test --lib` 49 passed, 1 ignored；`cargo test --test proxy_passthrough` 8 passed, 2 ignored；见 docs/sdd/2026-12-15-tmux-identity/task-2-report.md）
 - [x] `cargo test --lib` 38 项全绿
 
 ## 联调状态（2026-07-22 全部通过）
