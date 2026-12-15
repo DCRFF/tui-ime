@@ -400,7 +400,9 @@ fn wait_for_call(fake: &FakeTmux, needle: &str, timeout: Duration) {
 
 #[test]
 fn tmux_calls_never_block_output() {
-    let fake = FakeTmux::with_rename_delay(1);
+    // 4s 延迟确保：冷启动完成输入预热后，测量窗口（900ms）仍严格落在 sleep 内，
+    // 并在测量结束后断言 rename 尚未完成（names 仍为空）
+    let fake = FakeTmux::with_rename_delay(4);
     let mut h = spawn_proxy_with(
         &["sh"],
         &[
@@ -409,13 +411,26 @@ fn tmux_calls_never_block_output() {
         ],
     );
     wait_ready(&h);
-    // 首次改名在 watcher 线程 sleep 1s；确认命令已进入 sleep 后再验证输出不被拖住
+    // 预热输入路径：冷启动时 input 线程的 daemon CreateSession 可能耗时 1s+，
+    // 必须先确认输入已转发，再测输出是否被 watcher 的 tmux 调用拖住
+    h.write(b"echo WARMUP\n");
+    let warm = read_until(&h, b"WARMUP", Duration::from_secs(5));
+    assert!(contains(&warm, b"WARMUP"), "input path not ready: {warm:?}");
+    // 首次改名在 watcher 线程 sleep 4s；确认命令已进入 sleep 后再验证输出不被拖住
     wait_for_call(&fake, "rename-window", Duration::from_secs(2));
     let start = Instant::now();
     h.write(b"echo READY\n");
     let out = read_until(&h, b"READY", Duration::from_millis(900));
-    assert!(contains(&out, b"READY"), "output blocked by tmux call");
+    assert!(
+        contains(&out, b"READY"),
+        "output blocked by tmux call; out={out:?}"
+    );
     assert!(start.elapsed() < Duration::from_millis(900));
+    assert!(
+        fake.names().is_empty(),
+        "measurement outlived fake rename delay; names={:?}",
+        fake.names()
+    );
 }
 
 #[test]
