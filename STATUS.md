@@ -1,6 +1,6 @@
 # STATUS.md — 项目状态
 
-**更新**: 2026-12-15
+**更新**: 2026-12-16
 
 ## 当前阶段: Phase 3 产品化 — ✅ 联调通过
 
@@ -32,6 +32,8 @@ tmux 多窗格端到端验证 OK（toggle → 候选条 → 上屏）；daemon �
 - [x] 事件驱动身份 watcher：`src/identity.rs` 重写为 `IdentityWatcher`/`IdentityNotifier` + `Schedule` 调度与 `decide` 状态机（cwd + `parse_window_name` 窗口名，空闲阻塞无轮询）；`src/proxy.rs` 输入/输出 `try_send` 通知；`tests/proxy_passthrough.rs` FakeTmux 协议测试改写（`env -u TMUX -u TMUX_PANE cargo test --lib` 49 passed, 1 ignored；`cargo test --test proxy_passthrough` 8 passed, 2 ignored；见 docs/sdd/2026-12-15-tmux-identity/task-2-report.md）
 - [x] 行为边界集成测试：`tests/proxy_passthrough.rs` 新增 `wait_for_call` 与 4 个用例（`tmux_calls_never_block_output`、`inactive_pane_is_not_renamed_until_active`、`respects_disabled_automatic_rename`、`no_identity_watcher_outside_tmux`）；`env -u TMUX -u TMUX_PANE cargo test --test proxy_passthrough` 12 passed, 2 ignored；`cargo test --lib` 49 passed, 1 ignored；见 docs/sdd/2026-12-15-tmux-identity/task-3-report.md
 - [x] 全量验收（2026-12-15）：`env -u TMUX -u TMUX_PANE cargo test --lib` 49 passed, 1 ignored；`env -u TMUX -u TMUX_PANE cargo test --test proxy_passthrough` 12 passed, 2 ignored（既有 `#[ignore]` 不变）；隔离 tmux 验收 `bash docs/sdd/2026-12-15-tmux-identity/verify-isolated-tmux.sh` → `ALL ISOLATED TMUX CHECKS PASSED`（窗口名 `sh`→`sleep`→`sh`、cwd=`/tmp`、手工改名 `my-name` 不被覆盖）；见 docs/sdd/2026-12-15-tmux-identity/task-4-report.md
+- [x] 本地部署（2026-12-16）：release `tui-ime` 已原子替换 `~/.local/bin/tui-ime`（sha256 `220ff625…`，与 `target/release/tui-ime` 一致）；daemon/systemd 未重启（`tui-ime-daemon` 仍 active，socket `/run/user/1000/tui-ime/daemon.sock` 正常）；新开 tmux window/pane 生效，旧 pane 保持旧进程
+- [ ] 待办：无进行中代码任务；Phase 4 popup 候选窗（当前 Phase 3 骨架）
 
 ## 联调状态（2026-07-22 全部通过）
 

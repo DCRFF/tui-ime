@@ -32,7 +32,8 @@
 
 - 修改行为 → 写测试。但只测试行为，不测试实现细节
 - 测试放在 `src/` 同目录或 `tests/` 目录
-- 运行测试: `cargo test`
+- 运行测试: `cargo test`；测试必须在 `env -u TMUX -u TMUX_PANE` 下运行，
+  harness 默认清除 `TMUX`/`TMUX_PANE`，不得操作真实 tmux server
 - 集成测试位于 `tests/proxy_passthrough.rs`：通过 PTY harness 启动 daemon + proxy + 子进程全链路测试
 
 ### 6. Git 提交
@@ -66,7 +67,8 @@ src/
   ime.rs           # librime 会话封装（daemon 使用；proxy 已移除直接依赖）
   keyevent.rs      # CSI u / SS3 增量解析 + kitty→legacy 回译
   keymap.rs        # 按键 → rime keycode/mask 映射
-  identity.rs      # 前台进程身份镜像：cwd 同步 + tmux rename-window 驱动窗口名
+  window_name.rs   # tmux 兼容窗口名归一化（移植 parse_window_name）
+  identity.rs      # 事件驱动 IdentityWatcher：cwd 镜像 + tmux 窗口名状态机
   proxy.rs         # PTY proxy 核心：透传 + InputFilter（经 daemon IPC）
   render.rs        # inline ANSI 候选条渲染（横向不足时 IL/DL 借下一行）
   bin/
@@ -84,6 +86,7 @@ tests/
 - **tmux display-popup**: 候选窗渲染（Phase 3 骨架，Phase 4 完善）
 - **Daemon + Proxy 分离**: daemon 管理 librime 生命周期，proxy 管理 PTY。Unix socket IPC，Hub-and-spoke 拓扑（proxy/popup 只连 daemon，彼此不直连）
 - **切换键**: 默认 `Ctrl+\`，通过 `TUI_IME_TOGGLE` 环境变量或 `tui-ime.toml` [proxy] 节配置。Kitty 原始修饰键编码（bitmask+1）
+- **身份透传（tmux）**: 事件驱动 `IdentityWatcher`（I/O 线程仅 `try_send` 通知；空闲阻塞无定时器；tmux 更新在 watcher 线程）；窗口名算法对齐 tmux `parse_window_name`
 - **Crate 结构**: 单 package 多 binary target；不拆 workspace
 
 ## 目标环境

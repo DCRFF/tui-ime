@@ -163,11 +163,15 @@ set -as terminal-features ",xterm-256color:extkeys" # declare outer terminal sup
 Detach and reattach for the change to take effect (`extended-keys always` can
 replace the third line).
 
-The proxy also mirrors the pane's inner foreground program for tmux: as it
-changes (zsh → nvim → zsh) the proxy drives the window name via
-`tmux rename-window` (tmux disables per-window automatic-rename once a name is
-set; if you rename the window manually the proxy stops driving it), and new
-windows/splits inherit the inner shell's current directory.
+The proxy mirrors the pane's inner foreground process for tmux **event-driven**
+(no idle polling): PTY input/output activity wakes a dedicated watcher thread
+that reads `/proc/<fg_pgrp>` (cwd + argv[0], normalized with tmux's
+`parse_window_name` rules); idle blocks with no timers. tmux updates run on the
+watcher thread, so the PTY I/O path only forwards bytes. Window names follow the
+active pane via `tmux rename-window` (tmux disables per-window automatic-rename
+once a name is set; manual renames make the proxy stop driving it), and new
+windows/splits inherit the inner shell's current directory. No tmux or shell
+config is required.
 
 ## Repository layout
 
@@ -190,7 +194,8 @@ tui-ime/
     ├── ime.rs             ← librime session wrapper
     ├── keyevent.rs        ← CSI u / SS3 / modifyOtherKeys parsing
     ├── keymap.rs          ← key → rime keycode mapping
-    ├── identity.rs        ← foreground identity mirror (tmux)
+    ├── window_name.rs     ← tmux-compatible window name normalization
+    ├── identity.rs        ← event-driven foreground identity watcher (tmux)
     ├── proxy.rs           ← PTY proxy core
     ├── render.rs          ← inline ANSI candidate strip
     ├── main.rs            ← tui-ime (proxy) entry
